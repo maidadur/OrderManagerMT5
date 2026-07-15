@@ -28,6 +28,7 @@ input group "=== Risk Settings ==="
 input double   InpRiskPercent   = 1.0;    // Risk %
 input double   InpRiskUSD       = 100.0;  // Risk USD
 input int      InpLotMode       = 0;      // 0=Fixed 1=Risk% 2=RiskUSD
+input double   InpCommissionPerLot = 0.0; // Commission per 1.0 lot, round-turn (USD)
 
 input group "=== Panel Settings ==="
 input int      InpPanelX        = 20;
@@ -105,6 +106,7 @@ bool   g_hasOpenSell    = false;   // any open sell position on this symbol
 double g_dailyPnL       = 0;       // today's realised + floating P&L
 bool   g_tradingBlocked = false;   // blocked until next trading day
 int    g_blockedDay     = 0;       // yyyymmdd of block day (0 = not blocked)
+double g_lastBalance    = 0;       // last seen balance used to re-check blocked state
 ulong  g_manualTickets[];          // manual/foreign tickets tracked while blocked
 datetime g_manualSeenAt[];         // first seen time for tracked tickets
 
@@ -260,6 +262,7 @@ int OnInit()
    g_lotMode = InpLotMode;
 
    RestoreGlobals();   // overrides defaults if saved values exist
+   g_lastBalance = AccountInfoDouble(ACCOUNT_BALANCE);
 
    trade.SetExpertMagicNumber(EA_MAGIC);
    trade.SetDeviationInPoints(10);
@@ -360,6 +363,24 @@ double CalcDailyPnL()
    return pnl;  // closed deals only — floating P&L does not trigger limits
 }
 
+bool IsDailyLimitBreached()
+{
+   return (InpMaxDailyWin  > 0 && g_dailyPnL >=  InpMaxDailyWin)
+       || (InpMaxDailyLoss > 0 && g_dailyPnL <= -InpMaxDailyLoss);
+}
+
+void ClearTradingBlock()
+{
+   g_tradingBlocked = false;
+   g_blockedDay     = 0;
+   GlobalVariableSet(GV_BLOCKEDDAY + _Symbol, 0);
+   DeleteObj(PANEL_PREFIX+"BLOCK_BG");
+   DeleteObj(PANEL_PREFIX+"BLOCK_LBL1");
+   DeleteObj(PANEL_PREFIX+"BLOCK_LBL2");
+   DeleteObj(PANEL_PREFIX+"BLOCK_LBL3");
+   ClearManualTicketTracking();
+}
+
 //+------------------------------------------------------------------+
 //| Draw red block overlay covering the full chart                   |
 //+------------------------------------------------------------------+
@@ -405,33 +426,37 @@ void UpdateDailyPnLLabel()
 void CheckRiskLimits()
 {
    int today = DateKey();
+   double balance = AccountInfoDouble(ACCOUNT_BALANCE);
+   bool balanceChanged = (balance != g_lastBalance);
+   g_lastBalance = balance;
 
    // Unblock on new day
    if(g_tradingBlocked && today != g_blockedDay)
    {
-      g_tradingBlocked = false;
-      g_blockedDay     = 0;
-      GlobalVariableSet(GV_BLOCKEDDAY + _Symbol, 0);
-      DeleteObj(PANEL_PREFIX+"BLOCK_BG");
-      DeleteObj(PANEL_PREFIX+"BLOCK_LBL1");
-      DeleteObj(PANEL_PREFIX+"BLOCK_LBL2");
-      DeleteObj(PANEL_PREFIX+"BLOCK_LBL3");
+      ClearTradingBlock();
       g_dailyPnL = CalcDailyPnL();
       if(g_panelInit) { UpdateDailyPnLLabel(); UpdatePanel(); }
       ChartRedraw();
       return;
    }
 
+   g_dailyPnL = CalcDailyPnL();
+
    if(g_tradingBlocked)
    {
-      g_dailyPnL = CalcDailyPnL();
+      if(balanceChanged && !IsDailyLimitBreached())
+      {
+         ClearTradingBlock();
+         if(g_panelInit) { UpdateDailyPnLLabel(); UpdatePanel(); }
+         ChartRedraw();
+         return;
+      }
+
       ShowBlockOverlay();
       return;
    }
 
-   g_dailyPnL = CalcDailyPnL();
-   bool block = (InpMaxDailyWin  > 0 && g_dailyPnL >=  InpMaxDailyWin)
-             || (InpMaxDailyLoss > 0 && g_dailyPnL <= -InpMaxDailyLoss);
+   bool block = IsDailyLimitBreached();
 
    if(block)
    {
@@ -565,14 +590,27 @@ void ChangeLots(double delta)
    g_lots = MathMax(InpMinLots, MathMin(InpMaxLots, g_lots));
 }
 
-double CalcUSD(double lots, int pts)
+// isRisk=true (SL side): commission adds to the loss.
+// isRisk=false (TP side): commission eats into the gain.
+double CalcUSD(double lots, int pts, bool isRisk = true)
 {
    if(lots <= 0 || pts <= 0) return 0;
    double tv = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE);
    double ts = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
    double pt = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
    if(ts == 0 || pt == 0) return 0;
-   return lots * pts * (tv / ts * pt);
+   double usd        = lots * pts * (tv / ts * pt);
+   double commission = lots * InpCommissionPerLot;
+   return isRisk ? usd + commission : MathMax(usd - commission, 0);
+}
+
+double CalcMarginUSD(double lots)
+{
+   if(lots <= 0) return 0;
+   double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   double margin = 0;
+   if(!OrderCalcMargin(ORDER_TYPE_BUY, _Symbol, lots, ask, margin)) return 0;
+   return margin;
 }
 
 void RecalcTPFromRR()
@@ -595,7 +633,7 @@ void RecalcLotsFromRisk()
    double risk = (g_lotMode == 1) ? bal * g_riskPct / 100.0 : g_riskUSD;
    double vpp  = tv / ts * pt;
    if(vpp == 0) return;
-   double raw = risk / (g_sl_pts * vpp);
+   double raw = risk / (g_sl_pts * vpp + InpCommissionPerLot);
    raw = MathFloor(raw / ls) * ls;
    raw = MathMax(lmn, MathMin(lmx, raw));
    raw = MathMax(InpMinLots, MathMin(InpMaxLots, raw));
@@ -724,7 +762,7 @@ void UpdatePreviewLines()
    double bid  = SymbolInfoDouble(_Symbol, SYMBOL_BID);
    double pt   = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
    double rUSD = CalcUSD(g_lots, g_sl_pts);
-   double t1   = CalcUSD(g_lots, g_tp1_pts);
+   double t1   = CalcUSD(g_lots, g_tp1_pts, false);
    double rr1  = (rUSD > 0 && t1 > 0) ? t1 / rUSD : 0;
 
    // BUY lines: shown only when preview is ON, no open buy position, trading not blocked
@@ -1069,12 +1107,14 @@ void UpdatePanel()
    }
 
    //--- Risk/Reward summary
-   double rUSD = g_sl_active  ? CalcUSD(g_lots, g_sl_pts)  : 0;
-   double t1   = g_tp1_active ? CalcUSD(g_lots, g_tp1_pts) : 0;
+   double rUSD = g_sl_active  ? CalcUSD(g_lots, g_sl_pts)         : 0;
+   double t1   = g_tp1_active ? CalcUSD(g_lots, g_tp1_pts, false) : 0;
    double rr1  = (rUSD > 0 && t1 > 0) ? t1/rUSD : 0;
+   double margin = CalcMarginUSD(g_lots);
    string rrStr = "Risk -$" + DoubleToString(rUSD, 2);
    if(g_tp1_active && g_tp1_pts > 0) rrStr += "  TP1 +$" + DoubleToString(t1,2) + " (" + DoubleToString(rr1,2) + "R)";
    if(g_useRR) rrStr += "  [RR " + DoubleToString(g_rr,2) + "]";
+   if(margin > 0) rrStr += "  Mgn $" + DoubleToString(margin,2);
    ObjectSetString(0,  PANEL_PREFIX+"RR_DISPLAY", OBJPROP_TEXT,  rrStr);
    ObjectSetInteger(0, PANEL_PREFIX+"RR_DISPLAY", OBJPROP_COLOR, rUSD > 0 ? clrAqua : clrSilver);
 
