@@ -40,6 +40,7 @@ input color    InpPanelBg       = C'30,30,40';
 input group "=== Risk Management ==="
 input double   InpMaxDailyWin   = 500.0;  // Max daily win  (USD, 0=disabled)
 input double   InpMaxDailyLoss  = 200.0;  // Max daily loss (USD, 0=disabled)
+input int      InpMaxTradesPerDay = 0;    // Max trades per day (0=disabled)
 input int      InpManualCloseDelaySec = 5; // Close manual trades after N sec when blocked
 
 //--- Object name prefixes
@@ -104,6 +105,7 @@ int    g_be_offset      = 0;
 bool   g_hasOpenBuy     = false;   // any open buy position on this symbol
 bool   g_hasOpenSell    = false;   // any open sell position on this symbol
 double g_dailyPnL       = 0;       // today's realised + floating P&L
+int    g_dailyTradeCount = 0;      // today's opened trade count (whole account)
 bool   g_tradingBlocked = false;   // blocked until next trading day
 int    g_blockedDay     = 0;       // yyyymmdd of block day (0 = not blocked)
 double g_lastBalance    = 0;       // last seen balance used to re-check blocked state
@@ -272,6 +274,7 @@ int OnInit()
    UpdatePanel();
    UpdatePreviewLines();
    CheckRiskLimits();
+   WriteStatusFlag(g_tradingBlocked);
 
    EventSetTimer(1);
    return INIT_SUCCEEDED;
@@ -289,6 +292,7 @@ void OnTimer()
 {
    CheckOpenPositions();
    CheckRiskLimits();
+   WriteStatusFlag(g_tradingBlocked);
    EnforceBlockedTrading();
    if(g_panelInit) { UpdatePnLLabels(); UpdateLiveLabels(); }
    if(g_showPreviewBuy || g_showPreviewSell) UpdatePreviewLines();
@@ -353,20 +357,77 @@ double CalcDailyPnL()
       for(int i = 0; i < HistoryDealsTotal(); i++)
       {
          ulong ticket = HistoryDealGetTicket(i);
-         ENUM_DEAL_ENTRY entry = (ENUM_DEAL_ENTRY)HistoryDealGetInteger(ticket, DEAL_ENTRY);
-         if(entry == DEAL_ENTRY_OUT || entry == DEAL_ENTRY_INOUT || entry == DEAL_ENTRY_OUT_BY)
-            pnl += HistoryDealGetDouble(ticket, DEAL_PROFIT)
-                 + HistoryDealGetDouble(ticket, DEAL_SWAP)
-                 + HistoryDealGetDouble(ticket, DEAL_COMMISSION);
+         ENUM_DEAL_TYPE dtype = (ENUM_DEAL_TYPE)HistoryDealGetInteger(ticket, DEAL_TYPE);
+         if(dtype != DEAL_TYPE_BUY && dtype != DEAL_TYPE_SELL) continue; // skip balance/credit ops
+         // sum every trade deal, not just closing ones — some brokers book the
+         // full round-turn commission on the entry (IN) deal, not the exit
+         pnl += HistoryDealGetDouble(ticket, DEAL_PROFIT)
+              + HistoryDealGetDouble(ticket, DEAL_SWAP)
+              + HistoryDealGetDouble(ticket, DEAL_COMMISSION);
       }
    }
    return pnl;  // closed deals only — floating P&L does not trigger limits
 }
 
+//+------------------------------------------------------------------+
+//| Count today's CLOSED trades (whole account, same scope as PnL).  |
+//| Counting closes (not opens) means the limit trips only once a   |
+//| trade is actually finished, not the instant it's opened — so the |
+//| currently-open trade that reaches the limit still runs its own   |
+//| course (SL/TP) before trading is blocked for the day.            |
+//+------------------------------------------------------------------+
+int CalcDailyTradeCount()
+{
+   datetime dayStart = StringToTime(TimeToString(TimeCurrent(), TIME_DATE));
+   int count = 0;
+   if(HistorySelect(dayStart, TimeCurrent()))
+   {
+      for(int i = 0; i < HistoryDealsTotal(); i++)
+      {
+         ulong ticket = HistoryDealGetTicket(i);
+         ENUM_DEAL_TYPE dtype = (ENUM_DEAL_TYPE)HistoryDealGetInteger(ticket, DEAL_TYPE);
+         if(dtype != DEAL_TYPE_BUY && dtype != DEAL_TYPE_SELL) continue;
+         ENUM_DEAL_ENTRY entry = (ENUM_DEAL_ENTRY)HistoryDealGetInteger(ticket, DEAL_ENTRY);
+         if(entry != DEAL_ENTRY_OUT && entry != DEAL_ENTRY_OUT_BY) continue;
+         count++;
+      }
+   }
+   return count;
+}
+
+//+------------------------------------------------------------------+
+//| Any EA-opened position still open (any symbol, account-wide)     |
+//+------------------------------------------------------------------+
+bool HasOpenEAPositions()
+{
+   for(int i = 0; i < PositionsTotal(); i++)
+      if(posInfo.SelectByIndex(i) && PositionGetInteger(POSITION_MAGIC) == EA_MAGIC)
+         return true;
+   return false;
+}
+
 bool IsDailyLimitBreached()
 {
    return (InpMaxDailyWin  > 0 && g_dailyPnL >=  InpMaxDailyWin)
-       || (InpMaxDailyLoss > 0 && g_dailyPnL <= -InpMaxDailyLoss);
+       || (InpMaxDailyLoss > 0 && g_dailyPnL <= -InpMaxDailyLoss)
+       || (InpMaxTradesPerDay > 0 && g_dailyTradeCount >= InpMaxTradesPerDay);
+}
+
+//+------------------------------------------------------------------+
+//| Write block status to a shared file for an external watchdog     |
+//| (Common\Files, so it survives EA removal/disable and is readable |
+//| by any outside process without needing MT5 API access)           |
+//+------------------------------------------------------------------+
+#define STATUS_FLAG_FILE "OrdersManager_status.txt"
+
+void WriteStatusFlag(bool blocked)
+{
+   int h = FileOpen(STATUS_FLAG_FILE, FILE_WRITE|FILE_TXT|FILE_ANSI|FILE_COMMON);
+   if(h != INVALID_HANDLE)
+   {
+      FileWriteString(h, blocked ? "PROHIBITED" : "ALLOWED");
+      FileClose(h);
+   }
 }
 
 void ClearTradingBlock()
@@ -374,11 +435,21 @@ void ClearTradingBlock()
    g_tradingBlocked = false;
    g_blockedDay     = 0;
    GlobalVariableSet(GV_BLOCKEDDAY + _Symbol, 0);
+   HideBlockOverlay();
+   ClearManualTicketTracking();
+}
+
+//+------------------------------------------------------------------+
+//| Remove the overlay objects without clearing the blocked state    |
+//| (used while an EA position is still open, so the trade that hit  |
+//| the limit isn't hidden behind a full-screen overlay)             |
+//+------------------------------------------------------------------+
+void HideBlockOverlay()
+{
    DeleteObj(PANEL_PREFIX+"BLOCK_BG");
    DeleteObj(PANEL_PREFIX+"BLOCK_LBL1");
    DeleteObj(PANEL_PREFIX+"BLOCK_LBL2");
    DeleteObj(PANEL_PREFIX+"BLOCK_LBL3");
-   ClearManualTicketTracking();
 }
 
 //+------------------------------------------------------------------+
@@ -398,6 +469,8 @@ void ShowBlockOverlay()
       reason = "total win +" + DoubleToString(g_dailyPnL, 2) + "$ / limit $" + DoubleToString(InpMaxDailyWin, 2);
    if(InpMaxDailyLoss > 0 && g_dailyPnL <= -InpMaxDailyLoss)
       reason = "total loss " + DoubleToString(g_dailyPnL, 2) + "$ / limit -$" + DoubleToString(InpMaxDailyLoss, 2);
+   if(InpMaxTradesPerDay > 0 && g_dailyTradeCount >= InpMaxTradesPerDay)
+      reason = "trades today " + IntegerToString(g_dailyTradeCount) + " / limit " + IntegerToString(InpMaxTradesPerDay);
 
    CreateCenteredLabel(PANEL_PREFIX+"BLOCK_LBL1", cx, cy - 30, "TRADING PROHIBITED FOR TODAY", clrWhite,  11);
    CreateCenteredLabel(PANEL_PREFIX+"BLOCK_LBL2", cx, cy -  8, reason,                          clrYellow,  9);
@@ -415,6 +488,7 @@ void UpdateDailyPnLLabel()
    string txt = "Day P&L (closed): " + pnlStr;
    if(InpMaxDailyWin  > 0) txt += "   Win lim: $"  + DoubleToString(InpMaxDailyWin,  0);
    if(InpMaxDailyLoss > 0) txt += "  Loss lim: -$" + DoubleToString(InpMaxDailyLoss, 0);
+   if(InpMaxTradesPerDay > 0) txt += "  Trades: " + IntegerToString(g_dailyTradeCount) + "/" + IntegerToString(InpMaxTradesPerDay);
    color clr = g_dailyPnL > 0 ? clrLime : (g_dailyPnL < 0 ? clrOrangeRed : clrSilver);
    ObjectSetString(0,  PANEL_PREFIX+"DAILY_PNL", OBJPROP_TEXT,  txt);
    ObjectSetInteger(0, PANEL_PREFIX+"DAILY_PNL", OBJPROP_COLOR, clr);
@@ -435,12 +509,14 @@ void CheckRiskLimits()
    {
       ClearTradingBlock();
       g_dailyPnL = CalcDailyPnL();
+      g_dailyTradeCount = CalcDailyTradeCount();
       if(g_panelInit) { UpdateDailyPnLLabel(); UpdatePanel(); }
       ChartRedraw();
       return;
    }
 
    g_dailyPnL = CalcDailyPnL();
+   g_dailyTradeCount = CalcDailyTradeCount();
 
    if(g_tradingBlocked)
    {
@@ -452,7 +528,7 @@ void CheckRiskLimits()
          return;
       }
 
-      ShowBlockOverlay();
+      if(HasOpenEAPositions()) HideBlockOverlay(); else ShowBlockOverlay();
       return;
    }
 
@@ -463,7 +539,7 @@ void CheckRiskLimits()
       g_tradingBlocked = true;
       g_blockedDay     = today;
       GlobalVariableSet(GV_BLOCKEDDAY + _Symbol, g_blockedDay);
-      ShowBlockOverlay();
+      if(HasOpenEAPositions()) HideBlockOverlay(); else ShowBlockOverlay();
    }
    else
    {
@@ -722,7 +798,7 @@ void ToggleMinimize()
       UpdatePanel();
       UpdatePreviewLines();
    }
-   if(g_tradingBlocked) ShowBlockOverlay();
+   if(g_tradingBlocked && !HasOpenEAPositions()) ShowBlockOverlay();
 }
 
 //+------------------------------------------------------------------+
