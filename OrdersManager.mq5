@@ -1667,8 +1667,9 @@ void UpdatePreviewLines()
    double t1   = CalcUSD(g_lots, g_tp1_pts, false);
    double rr1  = (rUSD > 0 && t1 > 0) ? t1 / rUSD : 0;
 
-   // BUY lines: shown only when preview is ON, no open buy position, trading not blocked
-   bool drawBuy = g_showPreviewBuy && !g_hasOpenBuy && !g_tradingBlocked;
+   // BUY lines: shown only when preview is ON, no open position (either side), trading not blocked
+   bool inPosition = g_hasOpenBuy || g_hasOpenSell;
+   bool drawBuy = g_showPreviewBuy && !inPosition && !g_tradingBlocked;
 
    if(drawBuy && g_sl_active && g_sl_pts > 0)
       DrawLineWithUSD(SL_LINE_BUY, SL_TXT_BUY, ask - g_sl_pts*pt, clrRed, STYLE_DASH,
@@ -1680,8 +1681,8 @@ void UpdatePreviewLines()
          "TP1 BUY  +$" + DoubleToString(t1,2) + "  " + DoubleToString(rr1,2) + "R  [" + IntegerToString(g_tp1_pts) + "pts]");
    else DeleteLinePair(TP1_LINE_BUY, TP1_TXT_BUY);
 
-   // SELL lines: shown only when preview is ON, no open sell position, trading not blocked
-   bool drawSell = g_showPreviewSell && !g_hasOpenSell && !g_tradingBlocked;
+   // SELL lines: same rule as BUY
+   bool drawSell = g_showPreviewSell && !inPosition && !g_tradingBlocked;
 
    if(drawSell && g_sl_active && g_sl_pts > 0)
       DrawLineWithUSD(SL_LINE_SELL, SL_TXT_SELL, bid + g_sl_pts*pt, clrOrangeRed, STYLE_DASH,
@@ -2154,14 +2155,14 @@ void UpdatePanel()
    ObjectSetInteger(0, PANEL_PREFIX+"RR_DISPLAY", OBJPROP_COLOR, rUSD > 0 ? clrAqua : clrSilver);
 
    //--- Preview toggle buttons
-   // BUY preview button: dim when buy positions open (auto-hidden)
-   bool pbDimmed = g_hasOpenBuy;
+   // Preview buttons: dim while any position is open (lines auto-hidden)
+   bool pbDimmed = g_hasOpenBuy || g_hasOpenSell;
    ObjectSetString(0,  PANEL_PREFIX+"PREVIEW_BUY",  OBJPROP_TEXT,
       g_showPreviewBuy ? "PREVIEW BUY  [ON]" : "PREVIEW BUY  [OFF]");
    ObjectSetInteger(0, PANEL_PREFIX+"PREVIEW_BUY",  OBJPROP_BGCOLOR,
       pbDimmed ? C'15,30,50' : (g_showPreviewBuy ? C'20,70,130' : C'40,40,60'));
 
-   bool psDimmed = g_hasOpenSell;
+   bool psDimmed = pbDimmed;
    ObjectSetString(0,  PANEL_PREFIX+"PREVIEW_SELL", OBJPROP_TEXT,
       g_showPreviewSell ? "PREVIEW SELL  [ON]" : "PREVIEW SELL  [OFF]");
    ObjectSetInteger(0, PANEL_PREFIX+"PREVIEW_SELL", OBJPROP_BGCOLOR,
