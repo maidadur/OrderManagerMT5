@@ -147,7 +147,11 @@ class Guard:
             if login in day["accounts"]:
                 continue
             own = self.state["last_limits"].get(login)
-            defaults = own or self.state["last_limits"].get(self.state["last_login"]) or {}
+            defaults = own
+            if own is None:
+                # Amounts of another account make no sense here: 500 is fine for 50k and fatal for 20.
+                other = self.state["last_limits"].get(self.state["last_login"]) or {}
+                defaults = {k: v for k, v in other.items() if k not in ("max_loss", "max_profit")}
             result.append({**info, "login": login, "known": own is not None, "defaults": defaults})
         return result
 

@@ -100,6 +100,15 @@ class DailyWindow(unittest.TestCase):
         sim.confirm()  # the window is still usable after the terminal was closed
         self.assertIsNone(sim.run(300))
 
+    def test_new_account_gets_no_amounts_from_another_one(self):
+        sim = ready(max_loss=500, max_trades=3)
+        sim.login = 2
+        sim.run(30)
+        [account] = sim.guard.pending()
+        self.assertEqual(account["login"], "2")
+        self.assertEqual(account["defaults"]["max_trades"], 3)
+        self.assertNotIn("max_loss", account["defaults"])
+
     def test_investor_login_needs_no_limits(self):
         sim = Sim()
         sim.allowed = False
