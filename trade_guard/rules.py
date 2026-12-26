@@ -15,7 +15,7 @@ BREACH_AFTER = 3           # ignores a single odd reading
 SETTLE_AFTER_SWITCH = 20   # the terminal may show the previous account's history right after a switch
 KEEP_DAYS = 7
 
-_HHMM = re.compile(r"([01]\d|2[0-3]):[0-5]\d")
+_TIME = re.compile(r"([01]?\d|2[0-3])(?:[:.]([0-5]\d))?")
 
 
 class Clock:
@@ -45,20 +45,30 @@ def clean_limits(raw):
             raise ValueError("Числа не могут быть отрицательными.")
         return value
 
+    def clock_time(key):
+        """"9", "9:00", "09.00" -> "09:00"."""
+        text = str(raw.get(key) or "").strip()
+        if not text:
+            return ""
+        match = _TIME.fullmatch(text)
+        if not match:
+            raise ValueError("Часы торговли: укажи время в виде 9:00.")
+        return f"{int(match[1]):02}:{match[2] or '00'}"
+
     limits = {
         "max_loss": number("max_loss", float),
         "max_profit": number("max_profit", float),
         "max_trades": number("max_trades", int),
         "max_losing": number("max_losing", int),
         "pause_min": number("pause_min", int),
-        "hours_from": str(raw.get("hours_from") or "").strip(),
-        "hours_to": str(raw.get("hours_to") or "").strip(),
+        "hours_from": clock_time("hours_from"),
+        "hours_to": clock_time("hours_to"),
     }
     if limits["max_loss"] <= 0:
         raise ValueError("Укажи лимит убытка на день.")
-    hours = limits["hours_from"], limits["hours_to"]
-    if any(hours) and (not all(_HHMM.fullmatch(h) for h in hours) or hours[0] == hours[1]):
-        raise ValueError("Часы торговли: укажи оба времени в виде 10:00 и 12:00 или оставь оба поля пустыми.")
+    start, end = limits["hours_from"], limits["hours_to"]
+    if (start or end) and (not start or not end or start == end):
+        raise ValueError("Часы торговли: укажи разное время начала и конца или оставь оба поля пустыми.")
     return limits
 
 
