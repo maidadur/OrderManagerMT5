@@ -123,9 +123,15 @@ class DailyWindow(unittest.TestCase):
 
     def test_values_are_validated(self):
         for bad in ({}, {"max_loss": 0}, {"max_loss": -1}, {"max_loss": "x"}, {"max_loss": "nan"},
-                    {"max_loss": 5, "hours_from": "10:00"}, {"max_loss": 5, "hours_from": "9", "hours_to": "12:00"}):
+                    {"max_loss": 5, "hours_from": "10:00"}, {"max_loss": 5, "hours_from": "25:00", "hours_to": "12:00"},
+                    {"max_loss": 5, "hours_from": "9:00", "hours_to": "09:00"}):
             with self.assertRaises(ValueError, msg=bad):
                 clean_limits(bad)
+
+    def test_times_are_accepted_as_people_type_them(self):
+        for start, end in (("9:00", "16:00"), ("9", "16"), ("09.00", " 16:00 ")):
+            limits = clean_limits({"max_loss": 5, "hours_from": start, "hours_to": end})
+            self.assertEqual((limits["hours_from"], limits["hours_to"]), ("09:00", "16:00"))
 
 
 class Blocking(unittest.TestCase):
