@@ -30,6 +30,7 @@ import core
 core.__file__ = os.path.abspath(__file__)  # twins are started from this file, so they are patched too
 core.BRIDGE_URL = "http://127.0.0.1:18765/guard/state"
 core.protect_tasks = lambda: None
+core.stop_bridge = lambda: None
 core.run_quiet = lambda *command: True
 _all_terminals = core.running_terminals
 core.running_terminals = lambda: [t for t in _all_terminals() if os.path.realpath(t[0]).startswith(os.path.realpath(ROOT))]

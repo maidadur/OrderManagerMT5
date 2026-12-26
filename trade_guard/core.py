@@ -30,6 +30,7 @@ from rules import Clock, Guard
 MAIN_PORT, WATCH_PORT = 8766, 8767  # also make sure that each process runs only once
 BRIDGE_URL = "http://127.0.0.1:8765/guard/state"
 BRIDGE_TASK = "MT5BridgeProd"
+BRIDGE_SCRIPT = "mt5_bridge_prod.py"
 CORE_TASK, WINDOW_TASK = "MT5TradeGuard", "MT5TradeGuardWindow"
 TERMINALS = ("terminal64.exe", "terminal.exe")
 READING_MAX_AGE = 10
@@ -109,6 +110,18 @@ def running_terminals():
     return result
 
 
+def stop_bridge():
+    """Kill a hung bridge. It outlives its scheduled task and would keep the port."""
+    for proc in psutil.process_iter(["name", "cmdline"]):
+        name, cmdline = (proc.info["name"] or "").lower(), proc.info["cmdline"] or []
+        if name.startswith("python") and any(os.path.basename(a) == BRIDGE_SCRIPT for a in cmdline):
+            try:
+                proc.kill()
+                proc.wait(5)
+            except psutil.Error as e:
+                log.error("cannot stop the bridge: %s", e)
+
+
 def ask_bridge(paths):
     """{path: snapshot or None}. Raises OSError or ValueError if the bridge doesn't answer."""
     query = urllib.parse.urlencode([("path", p) for p in paths])
@@ -175,9 +188,10 @@ class Core:
 
     def revive_bridge(self, error):
         now = time.monotonic()
-        if now - self.bridge_ok_at > 10 and now - self.bridge_started_at > BRIDGE_RESTART_EVERY:
+        if now - self.bridge_ok_at > 15 and now - self.bridge_started_at > BRIDGE_RESTART_EVERY:
             self.bridge_started_at = now
-            log.warning("bridge does not answer (%s), starting task %s", error, BRIDGE_TASK)
+            log.warning("bridge does not answer (%s), restarting it with task %s", error, BRIDGE_TASK)
+            stop_bridge()
             run_quiet("schtasks", "/run", "/tn", BRIDGE_TASK)
 
     def kill(self, path, pid, reason):
