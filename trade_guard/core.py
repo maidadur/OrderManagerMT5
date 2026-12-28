@@ -28,9 +28,9 @@ import psutil
 from rules import Clock, Guard
 
 MAIN_PORT, WATCH_PORT = 8766, 8767  # also make sure that each process runs only once
-BRIDGE_URL = "http://127.0.0.1:8765/guard/state"
+BRIDGE_URL = "http://127.0.0.1:8769/guard/state"  # guard_feed.py, started by the bridge
 BRIDGE_TASK = "MT5BridgeProd"
-BRIDGE_SCRIPT = "mt5_bridge_prod.py"
+BRIDGE_SCRIPTS = ("mt5_bridge_prod.py", "guard_feed.py")
 CORE_TASK, WINDOW_TASK = "MT5TradeGuard", "MT5TradeGuardWindow"
 TERMINALS = ("terminal64.exe", "terminal.exe")
 READING_MAX_AGE = 10
@@ -111,13 +111,15 @@ def running_terminals():
 
 
 def stop_bridge():
-    """Kill a hung bridge. It outlives its scheduled task and would keep the port."""
+    """Kill a hung bridge with its readers. They outlive its scheduled task and keep its port and log file busy."""
     for proc in psutil.process_iter(["name", "cmdline"]):
         name, cmdline = (proc.info["name"] or "").lower(), proc.info["cmdline"] or []
-        if name.startswith("python") and any(os.path.basename(a) == BRIDGE_SCRIPT for a in cmdline):
+        if name.startswith("python") and any(os.path.basename(a) in BRIDGE_SCRIPTS for a in cmdline):
             try:
                 proc.kill()
                 proc.wait(5)
+            except psutil.NoSuchProcess:
+                continue
             except psutil.Error as e:
                 log.error("cannot stop the bridge: %s", e)
 

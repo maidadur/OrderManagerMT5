@@ -12,6 +12,7 @@ KILL_NEW_POSITION_AFTER = 20  # time to close a position opened while trading is
 KILL_NO_DATA_AFTER = 90    # bridge or terminal silent
 KILL_UNCONFIRMED_AFTER = 180  # account that never had limits
 BREACH_AFTER = 3           # ignores a single odd reading
+GONE_AFTER = 3             # a starting terminal may report no positions for a moment
 SETTLE_AFTER_SWITCH = 20   # the terminal may show the previous account's history right after a switch
 KEEP_DAYS = 7
 
@@ -210,6 +211,9 @@ class Guard:
         elif self.state["frozen"] is None:
             self.state["frozen"] = {login: dict(p) for login, p in self.state["positions"].items() if p}
 
+        else:
+            self._forget_closed(running, readings)
+
         kills = []
         for path, pid in running:
             verdict = self._verdict(readings.get(path), restriction)
@@ -268,6 +272,17 @@ class Guard:
         reason = breach_reason(limits, stats)
         if reason and not day["blocked"] and self._held(("breach", login), BREACH_AFTER):
             day["blocked"] = reason
+
+    def _forget_closed(self, running, readings):
+        """Drop closed positions from `frozen`, otherwise a silent bridge would keep MT5 open for them."""
+        for path, _ in running:
+            data = readings.get(path)
+            if not data or not data["login"]:
+                continue
+            frozen = self.state["frozen"].get(str(data["login"]), {})
+            for ticket in list(frozen):
+                if ticket not in data["positions"] and self._held(("gone", data["login"], ticket), GONE_AFTER):
+                    del frozen[ticket]
 
     def _verdict(self, data, restriction):
         """(condition, seconds it must last, reason) for a terminal that has to be closed, else None."""

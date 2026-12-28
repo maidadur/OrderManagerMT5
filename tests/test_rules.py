@@ -182,6 +182,31 @@ class Blocking(unittest.TestCase):
         sim.positions = {}
         self.assertEqual(sim.run(60)[0], 5)
 
+    def test_closed_position_does_not_keep_the_terminal_open(self):
+        # 2026-12-28: two positions closed one after the other, then the bridge went silent.
+        sim = ready(pause_min=5)
+        sim.positions = {"900": 0.1, "901": 0.1}
+        sim.run(1)
+        sim.positions = {"901": 0.1}
+        sim.trade(-3)
+        self.assertIsNone(sim.run(30))
+        sim.positions = {}
+        sim.trade(-3)
+        self.assertEqual(sim.run(30)[0], 5)
+        sim.bridge = False
+        self.assertLessEqual(sim.run(120)[0], 5)
+
+    def test_open_position_missing_for_a_moment_stays_allowed(self):
+        sim = ready()
+        sim.positions = {"900": 0.1}
+        sim.run(1)
+        sim.trade(-5)
+        sim.run(10)
+        sim.positions = {}
+        self.assertIsNone(sim.run(2))
+        sim.positions = {"900": 0.1}
+        self.assertIsNone(sim.run(120))
+
     def test_silent_bridge_closes_the_terminal(self):
         sim = ready()
         sim.bridge = False
