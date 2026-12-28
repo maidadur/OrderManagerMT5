@@ -28,7 +28,7 @@ import psutil
 from rules import Clock, Guard
 
 MAIN_PORT, WATCH_PORT = 8766, 8767  # also make sure that each process runs only once
-BRIDGE_URL = "http://127.0.0.1:8765/guard/state"
+BRIDGE_URL = "http://127.0.0.1:8769/guard/state"  # guard_feed.py, started by the bridge
 BRIDGE_TASK = "MT5BridgeProd"
 BRIDGE_SCRIPTS = ("mt5_bridge_prod.py", "guard_feed.py")
 CORE_TASK, WINDOW_TASK = "MT5TradeGuard", "MT5TradeGuardWindow"

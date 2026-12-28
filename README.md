@@ -25,7 +25,7 @@ with the previous values. After **Подтвердить** they can't be changed
 
 ### Install and remove
 
-Needs the MT5 bridge from TradeJ with `/guard/state` running as the task `MT5BridgeProd`.
+Needs the MT5 bridge from TradeJ with `guard_feed.py` running as the task `MT5BridgeProd`.
 In PowerShell as administrator:
 
     powershell -ExecutionPolicy Bypass -File trade_guard\install.ps1

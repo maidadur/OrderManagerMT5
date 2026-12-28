@@ -32,8 +32,8 @@ if (Test-Url "http://127.0.0.1:8766/state") {
     throw "The guard is already running. Run uninstall.ps1 first."
 }
 # Without the new bridge the guard sees no trades and would close MT5 after 90 seconds.
-if (-not (Test-Url "http://127.0.0.1:8765/guard/state")) {
-    throw "The MT5 bridge does not answer on /guard/state. Update E:\projects\TradeJ, stop the bridge from its tray icon and start task MT5BridgeProd."
+if (-not (Test-Url "http://127.0.0.1:8769/guard/state")) {
+    throw "The guard feed of the MT5 bridge does not answer. Update E:\projects\TradeJ, stop the bridge from its tray icon and start task MT5BridgeProd."
 }
 
 # Find a full Python (with tkinter); the Microsoft Store alias in WindowsApps is not one.
