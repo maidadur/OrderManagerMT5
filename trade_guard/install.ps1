@@ -47,6 +47,12 @@ if (-not $python) { throw "Python not found." }
 $base = (& $python -c "import tkinter, sys; print(sys.base_prefix)")
 if ($LASTEXITCODE -ne 0) { throw "This Python has no tkinter: $python" }
 
+# Processes of older versions. The first guard used the same task name.
+Stop-ScheduledTask -TaskName $CoreTask -ErrorAction SilentlyContinue
+Get-CimInstance Win32_Process -Filter "Name like 'python%'" |
+    Where-Object { $_.CommandLine -match 'mt5_trade_guard\.py|MT5TradeGuard\\app\\' } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+
 # A previous installation left these folders readable only; take them back.
 foreach ($dir in $AppDir, $DataDir) {
     New-Item -ItemType Directory -Force $dir | Out-Null
@@ -69,12 +75,6 @@ foreach ($dir in $AppDir, $DataDir) {
         "*S-1-5-32-544:(OI)(CI)RX", "*S-1-5-32-545:(OI)(CI)RX", "/Q")
     Invoke-Checked icacls @("$dir\*", "/reset", "/T", "/C", "/Q")  # files inherit the above
 }
-
-# The old guard used the same task name and may still be running.
-Stop-ScheduledTask -TaskName $CoreTask -ErrorAction SilentlyContinue
-Get-CimInstance Win32_Process -Filter "Name like 'python%'" |
-    Where-Object { $_.CommandLine -match 'mt5_trade_guard\.py' } |
-    ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
 
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable `
     -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Seconds 0)
