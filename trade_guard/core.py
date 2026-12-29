@@ -176,9 +176,9 @@ class Core:
             self.bridge_ok_at = time.monotonic()
 
         with self.lock:
-            accounts = set(self.guard.day()["accounts"])
+            accounts = set(self.guard.accounts())
             kills = self.guard.tick(running, readings)
-            for login in set(self.guard.day()["accounts"]) - accounts:
+            for login in set(self.guard.accounts()) - accounts:
                 log.info("account %s traded before confirming, previous limits apply", login)
                 self.say(f"Счёт {login}: ты начал торговать без подтверждения, действуют прошлые лимиты.")
             remove_from = self.state.get("remove_from")
@@ -249,7 +249,7 @@ def make_handler(core):
                 return self.reply(404, {"error": "Not found"})
             with core.lock:
                 self.reply(200, {"pending": core.guard.pending(), "notice": core.notice,
-                                 "restriction": core.guard.restriction()})
+                                 "restrictions": core.guard.restrictions()})
 
         def do_POST(self):
             if self.headers.get("X-Guard") != "1":  # a web page can't send this header

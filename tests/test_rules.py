@@ -121,6 +121,14 @@ class DailyWindow(unittest.TestCase):
         again.run(1)
         self.assertEqual(again.guard.pending(), [])
 
+    def test_state_of_the_previous_version_is_accepted(self):
+        old = {"days": {"2027-01-11": {"blocked": None, "pause_until": 0, "losses": [], "accounts": {
+            "1": {"auto": False, "limits": clean_limits({"max_loss": 5})}}}}, "frozen": None}
+        sim = Sim(state=old)
+        self.assertIsNone(sim.run(30))
+        sim.trade(-5)
+        self.assertIsNotNone(sim.run(30))
+
     def test_values_are_validated(self):
         for bad in ({}, {"max_loss": 0}, {"max_loss": -1}, {"max_loss": "x"}, {"max_loss": "nan"},
                     {"max_loss": 5, "hours_from": "10:00"}, {"max_loss": 5, "hours_from": "25:00", "hours_to": "12:00"},
@@ -146,9 +154,6 @@ class Blocking(unittest.TestCase):
         sim.bridge = False  # stopping the bridge doesn't help
         self.assertLessEqual(sim.run(30)[0], 5)
         sim.bridge = True
-        sim.login = 2  # neither does another account
-        self.assertLessEqual(sim.run(30)[0], 5)
-        sim.login = 1
         sim.t += 86400
         self.assertIsNone(sim.run(60))
 
@@ -217,7 +222,7 @@ class Blocking(unittest.TestCase):
     def test_pause_after_a_loss(self):
         sim = ready(pause_min=60)
         sim.trade(-1)
-        self.assertIn("Пауза", sim.run(30)[1])
+        self.assertIn("пауза", sim.run(30)[1])
         sim.t += 3000
         self.assertIsNotNone(sim.run(30))
         sim.t += 600
@@ -236,10 +241,10 @@ class Blocking(unittest.TestCase):
         sim.login = 2
         sim.deals[2] = sim.deals[1]  # the terminal still shows the old history
         sim.run(60)
-        self.assertIsNone(sim.guard.day()["blocked"])
+        self.assertEqual(sim.guard.restrictions(), {})
         sim.confirm(login=2, max_loss=3)
         sim.run(30)
-        self.assertIsNone(sim.guard.day()["blocked"])
+        self.assertEqual(sim.guard.restrictions(), {})
 
     def test_yesterdays_deals_are_not_counted(self):
         sim = ready("2027-01-11 23:50")
@@ -248,6 +253,59 @@ class Blocking(unittest.TestCase):
         sim.confirm()
         sim.trade(-4)
         self.assertIsNone(sim.run(30))
+
+
+class OtherAccounts(unittest.TestCase):
+    """A limit, pause or trading hours of one account don't touch the others."""
+
+    SECOND = ("C:/MT5-2/terminal64.exe", 11)
+
+    def both(self, sim, other_login, seconds=60):
+        """Run two terminals side by side, returns the ones that were closed."""
+        other = {**sim.reading(), "login": other_login, "deals": [], "positions": {}}
+        closed = set()
+        for _ in range(seconds):
+            kills = sim.guard.tick([(T, PID), self.SECOND], {T: sim.reading(), self.SECOND[0]: other})
+            closed |= {(path, pid) for path, pid, _ in kills}
+            sim.t += 1
+        return closed
+
+    def test_only_the_terminal_of_the_blocked_account_is_closed(self):
+        for limits, result in (({"max_profit": 4}, 4), ({}, -5), ({"max_trades": 1}, 1), ({"pause_min": 60}, -1)):
+            sim = ready(**limits)
+            sim.trade(result)
+            self.assertEqual(self.both(sim, 2), {(T, PID)}, limits)
+            self.assertEqual([a["login"] for a in sim.guard.pending()], ["2"])
+            sim.confirm(login=2)
+            self.assertEqual(self.both(sim, 2), {(T, PID)}, limits)
+
+    def test_blocked_account_is_closed_in_any_terminal(self):
+        sim = ready()
+        sim.trade(-5)
+        sim.run(30)
+        kills = []
+        for _ in range(10):
+            kills += sim.guard.tick([self.SECOND], {self.SECOND[0]: sim.reading()})
+            sim.t += 1
+        self.assertTrue(kills)
+
+    def test_each_account_has_its_own_limits(self):
+        sim = ready(max_loss=5)
+        sim.login = 2
+        sim.run(30)
+        sim.confirm(login=2, max_loss=500)
+        sim.trade(-100)
+        self.assertIsNone(sim.run(30))
+        sim.trade(-400)
+        self.assertIsNotNone(sim.run(30))
+        self.assertEqual(list(sim.guard.restrictions()), ["2"])
+
+    def test_journal_sync_of_a_blocked_account_is_left_alone(self):
+        sim = ready()
+        sim.trade(-5)
+        sim.run(30)
+        sim.allowed = False
+        self.assertIsNone(sim.run(60))
 
 
 class ClockTests(unittest.TestCase):

@@ -18,7 +18,6 @@ KEEP_DAYS = 7
 
 _TIME = re.compile(r"([01]?\d|2[0-3])(?:[:.]([0-5]\d))?")
 
-
 class Clock:
     """Wall clock that ignores changes of the Windows date while the guard is running."""
 
@@ -90,6 +89,7 @@ def day_stats(deals, day):
 
 
 def breach_reason(limits, stats):
+    """The reached limit that ends the day for this account, or None."""
     if stats["pnl"] <= -limits["max_loss"]:
         return f"убыток за день {-stats['pnl']:.2f}, лимит {limits['max_loss']:.2f}"
     if limits["max_losing"] and len(stats["losing"]) >= limits["max_losing"]:
@@ -111,18 +111,27 @@ def in_hours(limits, hhmm):
 class Guard:
     """
     tick() gets the running terminals and what the bridge says about them, and returns the terminals to close.
+    Every limit counts for its own account only: other accounts may go on trading in another terminal.
 
     state is a plain dict the caller saves after every change:
-      days         {date: {"accounts": {login: {"limits", "auto"}}, "blocked", "pause_until", "losses"}}
+      days         {date: {"accounts": {login: account}}}, the accounts whose limits are fixed for that day:
+                     limits, auto (fixed by trading, not by the window), blocked (reason, until tomorrow),
+                     pause_until, losses (positions already counted for the pause),
+                     frozen (positions open when the current restriction began; only these may run on)
       last_limits  {login: limits} confirmed most recently, the defaults of the next day
+      last_login   account of the last confirmed limits
       positions    {login: {ticket: volume}} last seen open
-      frozen       positions that were open when the current block began; only these may run on
+      logins       {terminal path: login} last seen, for terminals the bridge says nothing about yet
     """
 
     def __init__(self, state, tz, clock):
         self.state = state
-        for key, empty in (("days", {}), ("last_limits", {}), ("positions", {}), ("frozen", None), ("last_login", None)):
+        for key, empty in (("days", {}), ("last_limits", {}), ("last_login", None), ("positions", {}), ("logins", {})):
             state.setdefault(key, empty)
+        for day in state["days"].values():  # saved by a version that kept these for all accounts together
+            for account in day["accounts"].values():
+                for key, empty in (("blocked", None), ("pause_until", 0), ("losses", []), ("frozen", None)):
+                    account.setdefault(key, empty)
         self._tz, self._clock = tz, clock
         self._timers = {}     # condition -> when it started
         self._touched = set()
@@ -136,26 +145,25 @@ class Guard:
     def local(self):
         return datetime.fromtimestamp(self._clock.now(), self._tz)
 
-    def day(self):
+    def accounts(self):
+        """Accounts whose limits are fixed for today."""
         day = self.local().strftime("%Y-%m-%d")
         if day not in self.state["days"]:
-            self.state["days"][day] = {"accounts": {}, "blocked": None, "pause_until": 0, "losses": []}
+            self.state["days"][day] = {"accounts": {}}
             oldest = (self.local() - timedelta(days=KEEP_DAYS)).strftime("%Y-%m-%d")
             for old in [d for d in self.state["days"] if d < oldest]:
                 del self.state["days"][old]
         if self._seen_day != day:
             self._seen_day = day
             self._seen, self._owners = {}, {}
-        return self.state["days"][day]
+        return self.state["days"][day]["accounts"]
 
     def pending(self):
         """Accounts opened today whose limits are not fixed yet, with the values to offer."""
-        day = self.day()
-        if day["blocked"]:
-            return []
+        accounts = self.accounts()
         result = []
         for login, info in self._seen.items():
-            if login in day["accounts"]:
+            if login in accounts:
                 continue
             own = self.state["last_limits"].get(login)
             defaults = own
@@ -166,30 +174,34 @@ class Guard:
             result.append({**info, "login": login, "known": own is not None, "defaults": defaults})
         return result
 
-    def restriction(self):
-        """Why nobody may trade right now, or None. The strictest account counts for all of them."""
-        day = self.day()
-        if day["blocked"]:
-            return f"Торговля закрыта до завтра: {day['blocked']}."
-        if self._clock.now() < day["pause_until"]:
-            until = datetime.fromtimestamp(day["pause_until"], self._tz)
-            return f"Пауза после убытка до {until:%H:%M}."
-        hhmm = self.local().strftime("%H:%M")
-        for account in day["accounts"].values():
-            if not in_hours(account["limits"], hhmm):
-                return f"Часы торговли: {account['limits']['hours_from']}–{account['limits']['hours_to']}."
+    def restriction(self, login):
+        """Why this account may not trade right now, or None."""
+        account = self.accounts().get(login)
+        if account is None:
+            return None
+        if account["blocked"]:
+            return f"Торговля на счёте {login} закрыта до завтра: {account['blocked']}."
+        if self._clock.now() < account["pause_until"]:
+            until = datetime.fromtimestamp(account["pause_until"], self._tz)
+            return f"Счёт {login}: пауза после убытка до {until:%H:%M}."
+        limits = account["limits"]
+        if not in_hours(limits, self.local().strftime("%H:%M")):
+            return f"Счёт {login}: часы торговли {limits['hours_from']}–{limits['hours_to']}."
         return None
 
+    def restrictions(self):
+        found = {login: self.restriction(login) for login in self.accounts()}
+        return {login: reason for login, reason in found.items() if reason}
+
     def locked_today(self):
-        return bool(self.day()["accounts"] or self.day()["blocked"])
+        return bool(self.accounts())
 
     # ── changes ───────────────────────────────────────────────────────────────
 
     def confirm(self, login, raw):
         """Fix today's limits. Raises ValueError on bad values, PermissionError if they are already fixed."""
         login = str(login)
-        day = self.day()
-        if login in day["accounts"] or day["blocked"]:
+        if login in self.accounts():
             raise PermissionError("Лимит на сегодня уже зафиксирован. Поменять можно завтра.")
         if login not in self._seen:
             raise ValueError("Этот счёт сегодня не открывался в MT5.")
@@ -197,7 +209,7 @@ class Guard:
 
     def tick(self, running, readings):
         """running: [(path, pid)], readings: {path: bridge snapshot or None}. Returns [(path, pid, reason)]."""
-        self.day()
+        self.accounts()
         self._touched = set()
         for path, pid in running:
             data = readings.get(path)
@@ -205,18 +217,16 @@ class Guard:
                 self._observe((path, pid), {**data, "login": str(data["login"])})
         self._logins = {k: v for k, v in self._logins.items() if k in running}
 
-        restriction = self.restriction()
-        if restriction is None:
-            self.state["frozen"] = None
-        elif self.state["frozen"] is None:
-            self.state["frozen"] = {login: dict(p) for login, p in self.state["positions"].items() if p}
-
-        else:
-            self._forget_closed(running, readings)
+        for login, account in self.accounts().items():
+            if self.restriction(login) is None:
+                account["frozen"] = None
+            elif account["frozen"] is None:
+                account["frozen"] = dict(self.state["positions"].get(login, {}))
+        self._forget_closed(running, readings)
 
         kills = []
         for path, pid in running:
-            verdict = self._verdict(readings.get(path), restriction)
+            verdict = self._verdict(path, readings.get(path))
             if verdict:
                 kind, delay, reason = verdict
                 if self._held((path, pid, kind), delay):
@@ -232,7 +242,8 @@ class Guard:
         return self._clock.now() - self._timers.setdefault(key, self._clock.now()) >= seconds
 
     def _lock(self, login, limits, auto):
-        self.day()["accounts"][login] = {"limits": limits, "auto": auto}
+        self.accounts()[login] = {"limits": limits, "auto": auto, "blocked": None,
+                                  "pause_until": 0, "losses": [], "frozen": None}
         self.state["last_limits"][login] = limits
         self.state["last_login"] = login
 
@@ -252,56 +263,59 @@ class Guard:
             return  # investor login (the journal sync does this), nobody can trade on it
 
         self.state["positions"][login] = data["positions"]
+        self.state["logins"][terminal[0]] = login
         self._seen[login] = {k: data[k] for k in ("server", "currency", "balance")}
-        day = self.day()
         stats = day_stats(deals, self._seen_day)
 
-        if login not in day["accounts"]:
+        if login not in self.accounts():
             # Trading without confirming fixes the previous limits, so nobody can wait and raise them after a loss.
-            if not (stats["opened"] and login in self.state["last_limits"]) or day["blocked"]:
+            if not (stats["opened"] and login in self.state["last_limits"]):
                 return
             self._lock(login, self.state["last_limits"][login], auto=True)
-        limits = day["accounts"][login]["limits"]
+        account = self.accounts()[login]
+        limits = account["limits"]
 
-        new_losses = [f"{login}:{p}" for p in stats["losing"] if f"{login}:{p}" not in day["losses"]]
+        new_losses = [p for p in stats["losing"] if p not in account["losses"]]
         if new_losses:
-            day["losses"].extend(new_losses)
+            account["losses"].extend(new_losses)
             if limits["pause_min"]:
-                day["pause_until"] = self._clock.now() + limits["pause_min"] * 60
+                account["pause_until"] = self._clock.now() + limits["pause_min"] * 60
 
         reason = breach_reason(limits, stats)
-        if reason and not day["blocked"] and self._held(("breach", login), BREACH_AFTER):
-            day["blocked"] = reason
+        if reason and not account["blocked"] and self._held(("breach", login), BREACH_AFTER):
+            account["blocked"] = reason
 
     def _forget_closed(self, running, readings):
         """Drop closed positions from `frozen`, otherwise a silent bridge would keep MT5 open for them."""
         for path, _ in running:
             data = readings.get(path)
-            if not data or not data["login"]:
-                continue
-            frozen = self.state["frozen"].get(str(data["login"]), {})
+            login = str(data["login"]) if data and data["login"] else None
+            frozen = self.accounts().get(login, {}).get("frozen") or {}
             for ticket in list(frozen):
-                if ticket not in data["positions"] and self._held(("gone", data["login"], ticket), GONE_AFTER):
+                if ticket not in data["positions"] and self._held(("gone", login, ticket), GONE_AFTER):
                     del frozen[ticket]
 
-    def _verdict(self, data, restriction):
+    def _verdict(self, path, data):
         """(condition, seconds it must last, reason) for a terminal that has to be closed, else None."""
-        no_data = ("no data", KILL_NO_DATA_AFTER, "Guard не видит сделки: мост MT5 не отвечает.")
-        if restriction:
-            frozen = self.state["frozen"]
-            if data is None or not data["login"]:
-                return no_data if any(frozen.values()) else ("restricted", KILL_AFTER, restriction)
-            if not data["positions"]:
-                return "restricted", KILL_AFTER, restriction
-            allowed = frozen.get(str(data["login"]), {})
-            if all(volume <= allowed.get(ticket, 0) for ticket, volume in data["positions"].items()):
-                return None  # let it run to its stop or target, or be closed by hand
-            return "new position", KILL_NEW_POSITION_AFTER, restriction + " Новые позиции открывать нельзя."
         if data is None:
-            return no_data
+            # Not known yet who is logged in. A terminal starts with the account it had before.
+            login = self.state["logins"].get(path)
+            reason = self.restriction(login)
+            if reason and not self.accounts()[login]["frozen"]:
+                return "restricted", KILL_AFTER, reason
+            return "no data", KILL_NO_DATA_AFTER, "Guard не видит сделки: мост MT5 не отвечает."
         if not data["login"] or not data["trade_allowed"]:
             return None
+
         login = str(data["login"])
-        if login in self.day()["accounts"] or login in self.state["last_limits"]:
+        reason = self.restriction(login)
+        if reason:
+            if not data["positions"]:
+                return "restricted", KILL_AFTER, reason
+            frozen = self.accounts()[login]["frozen"]
+            if all(volume <= frozen.get(ticket, 0) for ticket, volume in data["positions"].items()):
+                return None  # let it run to its stop or target, or be closed by hand
+            return "new position", KILL_NEW_POSITION_AFTER, reason + " Новые позиции открывать нельзя."
+        if login in self.accounts() or login in self.state["last_limits"]:
             return None
         return "unconfirmed", KILL_UNCONFIRMED_AFTER, "Сначала подтверди лимит на день, потом открой MT5 снова."
