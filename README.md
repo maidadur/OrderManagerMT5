@@ -30,8 +30,8 @@ In PowerShell as administrator:
 
     powershell -ExecutionPolicy Bypass -File trade_guard\install.ps1
 
-`uninstall.ps1` removes the guard, from tomorrow if limits are already fixed for today. To update, uninstall
-and install again. Limits and logs are in `C:\ProgramData\MT5TradeGuard`.
+`uninstall.ps1` removes the guard, from tomorrow if limits are already fixed for today. To update, run
+`update.ps1` the same way before confirming the limits of the day. Limits and logs are in `C:\ProgramData\MT5TradeGuard`.
 
 ### What it can't prevent
 
