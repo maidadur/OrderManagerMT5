@@ -10,9 +10,12 @@ with the previous values. After **Подтвердить** they can't be changed
 
 | Field | When reached |
 |---|---|
-| Daily loss (required), losing trades, trades, daily profit | MT5 is closed until tomorrow, for all accounts |
-| Pause after a loss | MT5 is closed for that many minutes |
-| Trading hours (Kyiv time) | MT5 is closed outside of them |
+| Daily loss (required), losing trades, trades, daily profit | Closed until tomorrow |
+| Pause after a loss | Closed for that many minutes |
+| Trading hours (Kyiv time) | Closed outside of them |
+
+"Closed" means the terminal where this account is logged in. Every account has its own limits, and other
+accounts may go on trading in another terminal.
 
 - Only closed trades count, including commission and swap. The guard never opens, changes or closes a position.
 - Positions that were open when the block began may run on, and MT5 stays open for them. If a new one is
@@ -30,8 +33,8 @@ In PowerShell as administrator:
 
     powershell -ExecutionPolicy Bypass -File trade_guard\install.ps1
 
-`uninstall.ps1` removes the guard, from tomorrow if limits are already fixed for today. To update, uninstall
-and install again. Limits and logs are in `C:\ProgramData\MT5TradeGuard`.
+`uninstall.ps1` removes the guard, from tomorrow if limits are already fixed for today. To update, run
+`install.ps1` again before the limits of the day are fixed. Limits and logs are in `C:\ProgramData\MT5TradeGuard`.
 
 ### What it can't prevent
 
