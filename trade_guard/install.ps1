@@ -1,5 +1,6 @@
 <#
-Installs the MT5 trade guard. Run in PowerShell as administrator:
+Installs the MT5 trade guard or replaces the installed version. Run in PowerShell as administrator, for an
+update before the limits of the day are fixed:
 
   powershell -ExecutionPolicy Bypass -File trade_guard\install.ps1
 
@@ -28,8 +29,15 @@ $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     throw "Run this script as administrator."
 }
-if (Test-Url "http://127.0.0.1:8766/state") {
-    throw "The guard is already running. Run uninstall.ps1 first."
+Write-Host "Keep this window open until it says 'The guard is running'."
+
+# Everything that can fail comes before the old version is removed, so that MT5 is not left without protection.
+$installed = Test-Url "http://127.0.0.1:8766/state"
+if ($installed) {
+    $today = (Get-Content "$DataDir\state.json" -Raw -Encoding UTF8 | ConvertFrom-Json).days.(Get-Date -Format "yyyy-MM-dd")
+    if ($today -and ($today.blocked -or @($today.accounts.PSObject.Properties).Count -gt 0)) {
+        throw "Today's limits are already fixed. Nothing was changed. Run this tomorrow before confirming the limits."
+    }
 }
 # Without the new bridge the guard sees no trades and would close MT5 after 90 seconds.
 if (-not (Test-Url "http://127.0.0.1:8769/guard/state")) {
@@ -46,6 +54,16 @@ if (-not $python) {
 if (-not $python) { throw "Python not found." }
 $base = (& $python -c "import tkinter, sys; print(sys.base_prefix)")
 if ($LASTEXITCODE -ne 0) { throw "This Python has no tkinter: $python" }
+
+Write-Host "Downloading libraries ..."
+$libs = Join-Path $env:TEMP "MT5TradeGuardLibs"
+Remove-Item $libs -Recurse -Force -ErrorAction SilentlyContinue
+Invoke-Checked $python @("-m", "pip", "install", "--quiet", "--target", $libs, "psutil", "tzdata")
+
+if ($installed) {
+    & "$PSScriptRoot\uninstall.ps1"
+    if ($LASTEXITCODE -ne 0) { throw "The old version was not removed." }
+}
 
 # Processes of older versions. The first guard used the same task name.
 Stop-ScheduledTask -TaskName $CoreTask -ErrorAction SilentlyContinue
@@ -65,7 +83,8 @@ robocopy $base "$AppDir\python" /MIR /XD __pycache__ test site-packages Scripts 
 if ($LASTEXITCODE -ge 8) { throw "Copying Python failed." }
 New-Item -ItemType Directory -Force "$AppDir\app", $DataDir | Out-Null
 Copy-Item "$PSScriptRoot\*.py" "$AppDir\app" -Force
-Invoke-Checked $python @("-m", "pip", "install", "--quiet", "--upgrade", "--target", "$AppDir\app", "psutil", "tzdata")
+Copy-Item "$libs\*" "$AppDir\app" -Recurse -Force
+Remove-Item $libs -Recurse -Force
 Remove-Item "$DataDir\removed" -ErrorAction SilentlyContinue
 if (-not (Test-Path "$DataDir\guard.log")) { New-Item -ItemType File "$DataDir\guard.log" | Out-Null }
 
