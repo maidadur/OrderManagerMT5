@@ -17,12 +17,14 @@ from tkinter import ttk
 CORE_URL = "http://127.0.0.1:8766"
 WINDOW_PORT = 8768  # only one window process at a time
 
-FIELDS = (
-    ("max_loss", "Максимальный убыток"),
-    ("max_losing", "Убыточных сделок, не больше"),
-    ("max_trades", "Сделок, не больше"),
-    ("pause_min", "Пауза после убытка, минут"),
-    ("max_profit", "Стоп при прибыли"),
+MONEY = (
+    ("max_loss", "Убыток", "#c62828"),
+    ("max_profit", "Прибыль", "#2e7d32"),
+)
+EXTRA = (
+    ("max_trades", "Сделок, не больше", "шт."),
+    ("max_losing", "Убыточных сделок, не больше", "шт."),
+    ("pause_min", "Пауза после убытка", "мин"),
 )
 
 _opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -70,23 +72,12 @@ class LimitWindow(tk.Toplevel):
 
         self.values = {}
         defaults = account["defaults"]
-        for key, label in FIELDS:
-            if key in ("max_loss", "max_profit"):
-                label += f", {account['currency']}"
-            row = frame.grid_size()[1]
-            ttk.Label(frame, text=label).grid(row=row, column=0, sticky="w", pady=3, padx=(0, 16))
-            self._entry(frame, key, defaults).grid(row=row, column=1, sticky="e")
-        row = frame.grid_size()[1]
-        ttk.Label(frame, text="Часы торговли (Киев)").grid(row=row, column=0, sticky="w", pady=3)
-        hours = ttk.Frame(frame)
-        hours.grid(row=row, column=1, sticky="e")
-        self._entry(hours, "hours_from", defaults, 6).grid(row=0, column=0)
-        ttk.Label(hours, text=" – ").grid(row=0, column=1)
-        self._entry(hours, "hours_to", defaults, 6).grid(row=0, column=2)
+        self._money(frame, account["currency"], defaults).grid(columnspan=2, sticky="ew")
+        self._extra(frame, defaults).grid(columnspan=2, sticky="ew", pady=(14, 0))
 
-        ttk.Label(frame, foreground="#666", justify="left", text=(
-            "Пустое поле выключает ограничение, убыток обязателен.\n"
-            "После подтверждения изменить значения можно только завтра.")).grid(columnspan=2, sticky="w", pady=(12, 0))
+        ttk.Label(frame, foreground="#666", justify="left",
+                  text="После подтверждения изменить значения можно только завтра.").grid(
+            columnspan=2, sticky="w", pady=(12, 0))
         self.error = tk.StringVar()
         ttk.Label(frame, textvariable=self.error, foreground="#c00000", wraplength=340).grid(columnspan=2, sticky="w")
         button = ttk.Button(frame, text="Подтвердить", command=self.confirm)
@@ -94,9 +85,42 @@ class LimitWindow(tk.Toplevel):
 
         center(self)
 
-    def _entry(self, parent, key, defaults, width=12):
+    def _money(self, parent, currency, defaults):
+        """The two amounts that end the day, large and in their own colours, apart from everything else."""
+        box = ttk.Frame(parent)
+        ttk.Label(box, text="Закрыть MT5 до завтра, если за день:").grid(columnspan=2, sticky="w", pady=(0, 6))
+        for column, (key, label, colour) in enumerate(MONEY):
+            box.columnconfigure(column, weight=1, uniform="money")
+            card = tk.Frame(box, highlightbackground=colour, highlightthickness=2, padx=10, pady=8)
+            card.grid(row=1, column=column, sticky="nsew", padx=(0, 5) if column == 0 else (5, 0))
+            card.columnconfigure(0, weight=1)
+            tk.Label(card, text=f"{label}, {currency}", fg=colour, font=("Segoe UI", 11, "bold")).grid(sticky="w")
+            self._entry(card, key, defaults, 8, ("Segoe UI", 18, "bold")).grid(sticky="ew", pady=(4, 0))
+            note = "обязательно" if key == "max_loss" else "пусто = без цели"
+            tk.Label(card, text=note, fg="#666").grid(sticky="w")
+        return box
+
+    def _extra(self, parent, defaults):
+        box = ttk.LabelFrame(parent, text="Дополнительные ограничения, пусто = выключено", padding=(10, 6))
+        box.columnconfigure(0, weight=1)
+        for row, (key, label, unit) in enumerate(EXTRA):
+            ttk.Label(box, text=label).grid(row=row, column=0, sticky="w", pady=3)
+            self._entry(box, key, defaults, 6).grid(row=row, column=1, sticky="e")
+            ttk.Label(box, text=unit).grid(row=row, column=2, sticky="w", padx=(6, 0))
+        ttk.Label(box, text="Часы торговли (Киев)").grid(row=len(EXTRA), column=0, sticky="w", pady=3)
+        hours = ttk.Frame(box)
+        hours.grid(row=len(EXTRA), column=1, columnspan=2, sticky="e")
+        self._entry(hours, "hours_from", defaults, 6).grid(row=0, column=0)
+        ttk.Label(hours, text=" – ").grid(row=0, column=1)
+        self._entry(hours, "hours_to", defaults, 6).grid(row=0, column=2)
+        return box
+
+    def _entry(self, parent, key, defaults, width, font=None):
         self.values[key] = tk.StringVar(value=show_value(defaults.get(key)))
-        return ttk.Entry(parent, textvariable=self.values[key], width=width, justify="right")
+        entry = ttk.Entry(parent, textvariable=self.values[key], width=width, justify="right")
+        if font:
+            entry.configure(font=font)
+        return entry
 
     def confirm(self):
         limits = {k: v.get().strip().replace(",", ".") for k, v in self.values.items()}
